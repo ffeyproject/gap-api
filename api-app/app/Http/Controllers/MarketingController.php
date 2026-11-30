@@ -1603,4 +1603,426 @@ class MarketingController extends Controller
             ],
         ]);
     }
+
+    /**
+     * Endpoint Data Marketing Order (MO)
+     * Menampilkan daftar MO dengan filter lengkap, rincian warna/batch, volume meter & yard, pengiriman & sisa qty,
+     * serta ringkasan akumulasi seluruh data (KPI summary cards).
+     */
+    public function marketingOrder(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'process'      => 'nullable|numeric|in:1,2',
+            'tipe_kontrak' => 'nullable|numeric|in:1,2',
+            'start_date'   => 'nullable|date',
+            'end_date'     => 'nullable|date',
+            'customer_id'  => 'nullable|numeric',
+            'marketing_id' => 'nullable|numeric',
+            'status'       => 'nullable|numeric',
+            'mo_no'        => 'nullable|string',
+            'sc_no'        => 'nullable|string',
+            'po_no'        => 'nullable|string',
+            'search'       => 'nullable|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Validasi gagal',
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $process     = $request->input('process');
+        $tipeKontrak = $request->input('tipe_kontrak');
+        $startDate   = $request->input('start_date');
+        $endDate     = $request->input('end_date');
+        $customerId  = $request->input('customer_id');
+        $marketingId = $request->input('marketing_id');
+        $status      = $request->input('status');
+        $moNo        = trim($request->input('mo_no', ''));
+        $scNo        = trim($request->input('sc_no', ''));
+        $poNo        = trim($request->input('po_no', ''));
+        $search      = trim($request->input('search', ''));
+
+        $query = Mo::with([
+            'sc:id,cust_id,marketing_id,no,date,tipe_kontrak,no_po,currency',
+            'sc.customer:id,cust_no,name,telp,address,cp_name,cp_phone',
+            'sc.marketing:id,username,full_name',
+            'scGreige:id,greige_group_id,process,price_param,unit_price,lebar_kain,merek',
+            'scGreige.greigeGroup:id,nama_kain,unit,qty_per_batch,nilai_penyusutan',
+            'moColors:id,mo_id,color,qty',
+            'wo' => function ($woQuery) {
+                $woQuery->select('id', 'mo_id', 'no', 'date', 'status')
+                    ->with([
+                        'woColor' => function ($wcQuery) {
+                            $wcQuery->select('id', 'wo_id', 'mo_color_id', 'qty')
+                                ->with('moColor:id,color');
+                        }
+                    ]);
+            },
+            'approval:id,username,full_name',
+            'closedBy:id,username,full_name',
+            'batalBy:id,username,full_name',
+            'createdBy:id,username,full_name',
+        ])
+        ->when($process, function ($q) use ($process) {
+            $q->where('process', (int)$process);
+        })
+        ->when($tipeKontrak, function ($q) use ($tipeKontrak) {
+            $q->whereHas('sc', function ($sq) use ($tipeKontrak) {
+                $sq->where('tipe_kontrak', (int)$tipeKontrak);
+            });
+        })
+        ->when($startDate && $endDate, function ($q) use ($startDate, $endDate) {
+            $q->whereBetween('date', [$startDate, $endDate]);
+        })
+        ->when($startDate && !$endDate, function ($q) use ($startDate) {
+            $q->where('date', '>=', $startDate);
+        })
+        ->when(!$startDate && $endDate, function ($q) use ($endDate) {
+            $q->where('date', '<=', $endDate);
+        })
+        ->when($customerId, function ($q) use ($customerId) {
+            $q->whereHas('sc', function ($sq) use ($customerId) {
+                $sq->where('cust_id', (int)$customerId);
+            });
+        })
+        ->when($marketingId, function ($q) use ($marketingId) {
+            $q->whereHas('sc', function ($sq) use ($marketingId) {
+                $sq->where('marketing_id', (int)$marketingId);
+            });
+        })
+        ->when($status !== null && $status !== '', function ($q) use ($status) {
+            $q->where('status', (int)$status);
+        })
+        ->when(!empty($moNo), function ($q) use ($moNo) {
+            $q->where('no', 'like', "%{$moNo}%");
+        })
+        ->when(!empty($scNo), function ($q) use ($scNo) {
+            $q->whereHas('sc', function ($sq) use ($scNo) {
+                $sq->where('no', 'like', "%{$scNo}%");
+            });
+        })
+        ->when(!empty($poNo), function ($q) use ($poNo) {
+            $q->where(function ($sub) use ($poNo) {
+                $sub->where('no_po', 'like', "%{$poNo}%")
+                    ->orWhereHas('sc', function ($sq) use ($poNo) {
+                        $sq->where('no_po', 'like', "%{$poNo}%");
+                    });
+            });
+        })
+        ->when(!empty($search), function ($q) use ($search) {
+            $q->where(function ($sub) use ($search) {
+                $sub->where('no', 'like', "%{$search}%")
+                    ->orWhere('no_po', 'like', "%{$search}%")
+                    ->orWhere('article', 'like', "%{$search}%")
+                    ->orWhere('design', 'like', "%{$search}%")
+                    ->orWhereHas('sc', function ($sq) use ($search) {
+                        $sq->where('no', 'like', "%{$search}%")
+                           ->orWhere('no_po', 'like', "%{$search}%")
+                           ->orWhereHas('customer', function ($cq) use ($search) {
+                               $cq->where('name', 'like', "%{$search}%")
+                                  ->orWhere('cust_no', 'like', "%{$search}%");
+                           })
+                           ->orWhereHas('marketing', function ($mq) use ($search) {
+                               $mq->where('full_name', 'like', "%{$search}%")
+                                  ->orWhere('username', 'like', "%{$search}%");
+                           });
+                    })
+                    ->orWhereHas('scGreige.greigeGroup', function ($gq) use ($search) {
+                        $gq->where('nama_kain', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('moColors', function ($mcq) use ($search) {
+                        $mcq->where('color', 'like', "%{$search}%");
+                    });
+            });
+        })
+        ->orderBy('date', 'desc')
+        ->orderBy('id', 'desc');
+
+        $moRecords = $query->get();
+
+        $moIds = $moRecords->pluck('id')->filter()->unique()->values()->all();
+
+        // 1. Data pengiriman buyer per MO
+        $kirimByMo = empty($moIds) ? collect([]) : \DB::table('trn_kirim_buyer as k')
+            ->join('trn_kirim_buyer_item as i', 'i.kirim_buyer_id', '=', 'k.id')
+            ->whereIn('k.mo_id', $moIds)
+            ->groupBy('k.mo_id')
+            ->select('k.mo_id', \DB::raw('SUM(i.qty) as total_kirim'))
+            ->pluck('total_kirim', 'k.mo_id');
+
+        // 2. Data retur pengiriman buyer per MO
+        $returByMo = empty($moIds) ? collect([]) : \DB::table('trn_retur_buyer as r')
+            ->join('trn_retur_buyer_item as ri', 'ri.retur_buyer_id', '=', 'r.id')
+            ->whereIn('r.mo_id', $moIds)
+            ->where('r.jenis_gudang', 1)
+            ->groupBy('r.mo_id')
+            ->select('r.mo_id', \DB::raw('SUM(ri.qty) as total_retur'))
+            ->pluck('total_retur', 'r.mo_id');
+
+        // 3. Data mutasi ex finish (status = 5) per MO
+        $mutasiEfByMo = empty($moIds) ? collect([]) : \DB::table('trn_gudang_jadi as gj')
+            ->join('trn_wo as wo', 'wo.id', '=', 'gj.wo_id')
+            ->where('gj.status', 5)
+            ->whereIn('wo.mo_id', $moIds)
+            ->groupBy('wo.mo_id')
+            ->select('wo.mo_id', \DB::raw('SUM(gj.qty) as total_mutasi_ef'))
+            ->pluck('total_mutasi_ef', 'wo.mo_id');
+
+        $overallTotalMo   = $moRecords->count();
+        $overallTotalBatch = 0.0;
+        $overallMeter     = 0.0;
+        $overallYard      = 0.0;
+        $overallKirim     = 0.0;
+        $overallSisa      = 0.0;
+        $statusCounts = [
+            'draft'     => 0,
+            'diposting' => 0,
+            'disetujui' => 0,
+            'ditolak'   => 0,
+            'closed'    => 0,
+            'batal'     => 0,
+            'other'     => 0,
+        ];
+        $processCounts = [
+            'dyeing'   => 0,
+            'printing' => 0,
+            'other'    => 0,
+        ];
+
+        $formatted = $moRecords->map(function ($mo) use (
+            $kirimByMo,
+            $returByMo,
+            $mutasiEfByMo,
+            &$overallTotalBatch,
+            &$overallMeter,
+            &$overallYard,
+            &$overallKirim,
+            &$overallSisa,
+            &$statusCounts,
+            &$processCounts
+        ) {
+            $sc = $mo->sc;
+            $cust = optional($sc)->customer;
+            $mkt = optional($sc)->marketing;
+            $greigeGroup = optional($mo->scGreige)->greigeGroup;
+
+            $perBatch = (float) ($greigeGroup->qty_per_batch ?? 1);
+            $susut    = (float) ($greigeGroup->nilai_penyusutan ?? 0);
+            $unitId   = (int) ($greigeGroup->unit ?? 1); // 1 = Yard, 2 = Meter
+            $priceParam = (int) (optional($mo->scGreige)->price_param ?? $unitId);
+
+            // Perhitungan Batch MO
+            $colorBatch = (float) collect($mo->moColors)->sum('qty');
+            $woBatch = collect($mo->wo)->flatMap(function ($w) {
+                return $w->woColor ?? [];
+            })->sum('qty');
+            $totalBatch = $colorBatch > 0 ? $colorBatch : (float) $woBatch;
+
+            // Target Finish
+            $qtyFinish = $totalBatch * $perBatch * (1 - ($susut / 100));
+
+            if ($priceParam === 2) {
+                // Price param Yard
+                $targetYard = round($qtyFinish, 2);
+                $targetMeter = round($qtyFinish / 1.093613298, 2);
+            } else {
+                // Price param Meter
+                $targetMeter = round($qtyFinish, 2);
+                $targetYard = round($qtyFinish * 1.093613298, 2);
+            }
+
+            // Pengiriman & Sisa Qty
+            $kirimBuyer = (float) ($kirimByMo->get($mo->id, 0));
+            $mutasiEf   = (float) ($mutasiEfByMo->get($mo->id, 0));
+            $totalKirim = $kirimBuyer + $mutasiEf;
+            $totalRetur = (float) ($returByMo->get($mo->id, 0));
+            $targetQtyMo = ($priceParam === 2) ? $targetYard : $targetMeter;
+            $sisaQty = round(max(0, $targetQtyMo - $totalKirim + $totalRetur), 2);
+
+            // Akumulasi summary
+            $overallTotalBatch += $totalBatch;
+            $overallMeter     += $targetMeter;
+            $overallYard      += $targetYard;
+            $overallKirim     += $totalKirim;
+            $overallSisa      += $sisaQty;
+
+            // Status mapping
+            $moStatus = (int) $mo->status;
+            switch ($moStatus) {
+                case 1:
+                    $statusCounts['draft']++;
+                    $statusLabel = 'Draft';
+                    $statusBadge = 'secondary';
+                    break;
+                case 2:
+                    $statusCounts['diposting']++;
+                    $statusLabel = 'Diposting';
+                    $statusBadge = 'info';
+                    break;
+                case 3:
+                    $statusCounts['disetujui']++;
+                    $statusLabel = 'Disetujui';
+                    $statusBadge = 'success';
+                    break;
+                case 4:
+                    $statusCounts['ditolak']++;
+                    $statusLabel = 'Ditolak';
+                    $statusBadge = 'warning';
+                    break;
+                case 5:
+                    $statusCounts['closed']++;
+                    $statusLabel = 'Closed';
+                    $statusBadge = 'dark';
+                    break;
+                case 6:
+                    $statusCounts['batal']++;
+                    $statusLabel = 'Batal';
+                    $statusBadge = 'danger';
+                    break;
+                default:
+                    $statusCounts['other']++;
+                    $statusLabel = 'Status ' . $moStatus;
+                    $statusBadge = 'secondary';
+                    break;
+            }
+
+            // Process mapping
+            $moProcess = (int) $mo->process;
+            if ($moProcess === 1) {
+                $processCounts['dyeing']++;
+                $processLabel = 'Dyeing';
+                $processBadge = 'primary';
+            } elseif ($moProcess === 2) {
+                $processCounts['printing']++;
+                $processLabel = 'Printing';
+                $processBadge = 'info';
+            } else {
+                $processCounts['other']++;
+                $processLabel = 'Other';
+                $processBadge = 'secondary';
+            }
+
+            // Color breakdown items
+            $colorItems = collect($mo->moColors)->map(function ($c) use ($perBatch, $susut, $priceParam) {
+                $cBatch = (float) $c->qty;
+                $cFinish = $cBatch * $perBatch * (1 - ($susut / 100));
+                $cMeter = ($priceParam === 2) ? round($cFinish / 1.093613298, 2) : round($cFinish, 2);
+                $cYard = ($priceParam === 2) ? round($cFinish, 2) : round($cFinish * 1.093613298, 2);
+
+                return [
+                    'id'           => $c->id,
+                    'color'        => $c->color,
+                    'qty_batch'    => $cBatch,
+                    'target_meter' => $cMeter,
+                    'target_yard'  => $cYard,
+                ];
+            });
+
+            // Child WO list
+            $woList = collect($mo->wo)->map(function ($w) {
+                $wColors = collect($w->woColor)->map(function ($wc) {
+                    return [
+                        'id'    => $wc->id,
+                        'color' => optional($wc->moColor)->color ?: '-',
+                        'qty'   => (float) $wc->qty,
+                    ];
+                });
+
+                $wStatus = (int) $w->status;
+                $wStatusLabel = $wStatus === 1 ? 'Draft' : ($wStatus === 2 ? 'Disetujui' : ($wStatus === 3 ? 'Closed' : ($wStatus === 4 ? 'Batal' : 'Status ' . $wStatus)));
+
+                return [
+                    'id'           => $w->id,
+                    'no'           => $w->no,
+                    'date'         => $w->date,
+                    'status'       => $wStatus,
+                    'status_label' => $wStatusLabel,
+                    'total_batch'  => $wColors->sum('qty'),
+                    'colors'       => $wColors,
+                ];
+            });
+
+            $tipeKontrakVal = optional($sc)->tipe_kontrak ? (int)$sc->tipe_kontrak : 1;
+
+            return [
+                'id'                 => $mo->id,
+                'no'                 => $mo->no ?: '-',
+                'date'               => $mo->date,
+                'process'            => $moProcess,
+                'process_label'      => $processLabel,
+                'process_badge'      => $processBadge,
+                'sc_id'              => $mo->sc_id,
+                'sc_no'              => optional($sc)->no ?: '-',
+                'sc_date'            => optional($sc)->date,
+                'tipe_kontrak'       => $tipeKontrakVal,
+                'tipe_kontrak_label' => $tipeKontrakVal === 2 ? 'Export' : 'Lokal',
+                'no_po'              => $mo->no_po ?: (optional($sc)->no_po ?: '-'),
+                'cust_id'            => optional($sc)->cust_id,
+                'customer_name'      => optional($cust)->name ?: '-',
+                'customer_code'      => optional($cust)->cust_no ?: '-',
+                'marketing_id'       => optional($sc)->marketing_id,
+                'marketing_name'     => optional($mkt)->full_name ?: (optional($mkt)->username ?: '-'),
+                'greige_name'        => optional($greigeGroup)->nama_kain ?: '-',
+                'lebar_kain'         => optional($mo->scGreige)->lebar_kain ?: '-',
+                'merek'              => optional($mo->scGreige)->merek ?: '-',
+                'article'            => $mo->article ?: '-',
+                'design'             => $mo->design ?: '-',
+                'piece_length'       => $mo->piece_length ?: '-',
+                'price_param'        => $priceParam,
+                'price_param_label'  => $priceParam === 2 ? 'Yard' : 'Meter',
+                'total_batch'        => round($totalBatch, 2),
+                'target_meter'       => $targetMeter,
+                'target_yard'        => $targetYard,
+                'target_qty_mo'      => round($targetQtyMo, 2),
+                'total_kirim_buyer'  => round($totalKirim, 2),
+                'total_kirim_murni'  => round($kirimBuyer, 2),
+                'total_mutasi_ef'    => round($mutasiEf, 2),
+                'total_retur_buyer'  => round($totalRetur, 2),
+                'sisa_qty'           => $sisaQty,
+                'est_produksi'       => $mo->est_produksi ?: '-',
+                'est_packing'        => $mo->est_packing ?: '-',
+                'target_shipment'    => $mo->target_shipment ?: '-',
+                'packing_method'     => $mo->packing_method === 2 ? 'DOUBLE FOLDED' : 'SINGLE ROLL',
+                'shipping_method'    => $mo->shipping_method === 2 ? 'CARTOON' : ($mo->shipping_method === 3 ? 'LOSE' : 'BALE'),
+                'shipping_sorting'   => $mo->shipping_sorting === 2 ? 'ASSORTED' : 'SOLID',
+                'plastic'            => $mo->plastic === 1 ? 'VACUM' : 'NON VACUM',
+                'arsip'              => $mo->arsip ?: '-',
+                'handling'           => $mo->handling ?: '-',
+                'no_lab_dip'         => $mo->no_lab_dip ?: '-',
+                'note'               => $mo->note ?: '',
+                'approval_name'      => optional($mo->approval)->full_name ?: '-',
+                'approved_at'        => $mo->approved_at ? date('Y-m-d H:i', $mo->approved_at) : '-',
+                'closed_name'        => optional($mo->closedBy)->full_name ?: '-',
+                'closed_at'          => $mo->closed_at ? date('Y-m-d H:i', $mo->closed_at) : '-',
+                'closed_note'        => $mo->closed_note ?: '',
+                'status'             => $moStatus,
+                'status_label'       => $statusLabel,
+                'status_badge'       => $statusBadge,
+                'colors_count'       => $colorItems->count(),
+                'colors'             => $colorItems,
+                'wo_count'           => $woList->count(),
+                'wo_list'            => $woList,
+            ];
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'data'   => [
+                'mos'     => $formatted,
+                'summary' => [
+                    'total_mo'         => $overallTotalMo,
+                    'total_batch'      => round($overallTotalBatch, 2),
+                    'total_meter'      => round($overallMeter, 2),
+                    'total_yard'       => round($overallYard, 2),
+                    'total_kirim'      => round($overallKirim, 2),
+                    'total_sisa'       => round($overallSisa, 2),
+                    'status_counts'    => $statusCounts,
+                    'process_counts'   => $processCounts,
+                ],
+            ],
+        ]);
+    }
 }

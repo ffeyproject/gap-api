@@ -114,4 +114,9 @@ class Mo extends Model
     {
         return $this->hasMany(Wo::class, 'mo_id');
     }
+
+    public function moColors()
+    {
+        return $this->hasMany(MoColor::class, 'mo_id');
+    }
 }
