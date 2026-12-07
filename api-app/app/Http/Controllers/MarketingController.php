@@ -187,6 +187,7 @@ class MarketingController extends Controller
                         })
                         ->with([
                             'scGreige.greigeGroup',
+                            'moColors:id,mo_id,qty',
                             'wo' => function ($woQuery) use ($noWo, $woGreige) {
                                 $woQuery->when($noWo, function ($wq) use ($noWo) {
                                         $wq->whereNotNull('no')
@@ -253,9 +254,11 @@ class MarketingController extends Controller
         $formatted = $scs->map(function ($sc) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
             $moList = $sc->mo ? $sc->mo->map(function ($mo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
                 // Perhitungan Qty MO target (Yard / Meter)
-                $totalBatchMo = collect($mo->wo)->flatMap(function ($w) {
+                $moColorBatch = (float) collect($mo->moColors)->sum('qty');
+                $woColorBatch = (float) collect($mo->wo)->flatMap(function ($w) {
                     return $w->woColor ?? [];
                 })->sum('qty');
+                $totalBatchMo = $moColorBatch > 0 ? $moColorBatch : $woColorBatch;
                 $gg = $mo->scGreige ? $mo->scGreige->greigeGroup : null;
                 $perBatch = (float) ($gg->qty_per_batch ?? 1);
                 $susut = (float) ($gg->nilai_penyusutan ?? 0);
@@ -613,6 +616,7 @@ class MarketingController extends Controller
                         })
                         ->with([
                             'scGreige.greigeGroup',
+                            'moColors:id,mo_id,qty',
                             'wo' => function ($woQuery) use ($noWo, $woGreige) {
                                 $woQuery->when($noWo, function ($wq) use ($noWo) {
                                         $wq->whereNotNull('no')
@@ -679,9 +683,11 @@ class MarketingController extends Controller
         $formatted = $scs->map(function ($sc) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
             $moList = collect($sc->mo)->map(function ($mo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
                 // Perhitungan Qty MO target (Yard / Meter)
-                $totalBatchMo = collect($mo->wo)->flatMap(function ($w) {
+                $moColorBatch = (float) collect($mo->moColors)->sum('qty');
+                $woColorBatch = (float) collect($mo->wo)->flatMap(function ($w) {
                     return $w->woColor ?? [];
                 })->sum('qty');
+                $totalBatchMo = $moColorBatch > 0 ? $moColorBatch : $woColorBatch;
                 $gg = $mo->scGreige ? $mo->scGreige->greigeGroup : null;
                 $perBatch = (float) ($gg->qty_per_batch ?? 1);
                 $susut = (float) ($gg->nilai_penyusutan ?? 0);
