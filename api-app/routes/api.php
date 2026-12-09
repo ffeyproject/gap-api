@@ -143,5 +143,11 @@ Route::prefix('v1')->group(function () {
         Route::post('reopen-mo', 'MarketingController@reopenMo');
     });
 
+    Route::group(['prefix' => 'stock-opname-gudang-jadi', 'middleware' => 'api'], function () {
+        Route::get('locations', 'StockOpnameGudangJadiController@locations');
+        Route::get('rekap', 'StockOpnameGudangJadiController@rekap');
+        Route::get('index', 'StockOpnameGudangJadiController@index');
+    });
+
 
 });
