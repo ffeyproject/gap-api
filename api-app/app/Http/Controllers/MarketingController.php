@@ -148,9 +148,9 @@ class MarketingController extends Controller
                 return $data;
             });
 
-        $moStatuses = $isSisaan ? [3] : [3, 5];
+        $moStatuses = $isSisaan ? [2, 3] : [2, 3, 5];
         if (!empty($noWo) || !empty($poNo)) {
-            $moStatuses = [3, 5];
+            $moStatuses = [2, 3, 5];
         }
 
         // Ambil data SC dengan relasi MO, WO, proses
@@ -187,7 +187,7 @@ class MarketingController extends Controller
                         })
                         ->with([
                             'scGreige.greigeGroup',
-                            'moColors:id,mo_id,qty',
+                            'moColors:id,mo_id,color,qty',
                             'wo' => function ($woQuery) use ($noWo, $woGreige) {
                                 $woQuery->when($noWo, function ($wq) use ($noWo) {
                                         $wq->whereNotNull('no')
@@ -220,6 +220,8 @@ class MarketingController extends Controller
             ->get();
 
         $moIds = $scs->pluck('mo')->flatten()->pluck('id')->filter()->unique()->values()->all();
+        $woIds = $scs->pluck('mo')->flatten()->pluck('wo')->flatten()->pluck('id')->filter()->unique()->values()->all();
+        $gudangJadiByWoColor = $this->getGudangJadiByWoColor($woIds);
 
         // Ambil data pengiriman buyer per MO
         $kirimByMo = empty($moIds) ? collect([]) : \DB::table('trn_kirim_buyer as k')
@@ -251,8 +253,8 @@ class MarketingController extends Controller
         $gradeKeys = ['A','A+','A*','B','C','PK','Sample'];
 
         // Format hasil group per SC
-        $formatted = $scs->map(function ($sc) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
-            $moList = $sc->mo ? $sc->mo->map(function ($mo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $isSisaan, $noWo, $woGreige) {
+        $formatted = $scs->map(function ($sc) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $gudangJadiByWoColor, $isSisaan, $noWo, $woGreige) {
+            $moList = $sc->mo ? $sc->mo->map(function ($mo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $kirimByMo, $returByMo, $mutasiEfByMo, $gudangJadiByWoColor, $isSisaan, $noWo, $woGreige) {
                 // Perhitungan Qty MO target (Yard / Meter)
                 $moColorBatch = (float) collect($mo->moColors)->sum('qty');
                 $woColorBatch = (float) collect($mo->wo)->flatMap(function ($w) {
@@ -278,12 +280,12 @@ class MarketingController extends Controller
                     return null;
                 }
 
-                $woList = $mo->wo ? $mo->wo->map(function ($wo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys) {
+                $woList = $mo->wo ? $mo->wo->map(function ($wo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $gudangJadiByWoColor) {
                     return [
                         'wo_no'     => $wo->no,
                         'wo_date'   => $wo->date,
                         'wo_greige' => optional($wo->greige)->nama_kain,
-                        'wo_colors' => $wo->woColor->map(function ($woColor) use ($qtySumByKartu, $qtyMklbj, $gradeKeys) {
+                        'wo_colors' => $wo->woColor->map(function ($woColor) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $wo, $gudangJadiByWoColor) {
                             // MKLBJ grades for this wo_color
                             $mklbjGrades = $qtyMklbj->get($woColor->id)['grades'] ?? [];
 
@@ -416,12 +418,17 @@ class MarketingController extends Controller
                                 ] ]);
                             }
 
+                            $colorName = optional($woColor->moColor)->color;
+                            $gjInfo = $this->formatGudangJadiInfo($gudangJadiByWoColor, $wo->id, $colorName);
+
                             return [
                                 'qty'   => $woColor->qty,
-                                'color' => optional($woColor->moColor)->color,
+                                'color' => $colorName,
                                 'kartu_proses' => $kartuProsesArr->values(),
                                 'mklbj'        => $mklbjGrades,
                                 'total_grades' => $combinedNormalized,
+                                'gudang_jadi_qty'   => $gjInfo['qty'],
+                                'gudang_jadi_dates' => $gjInfo['dates'],
                             ];
                         })->values(),
                     ];
@@ -431,9 +438,56 @@ class MarketingController extends Controller
                     return null;
                 }
 
+                // Jika MO belum punya WO (dan tidak sedang filter WO/Greige), tampilkan baris placeholder dari moColors
+                if (count($woList) === 0 && empty($noWo) && empty($woGreige)) {
+                    $emptyKp = (object)[
+                        'no' => null,
+                        'date' => null,
+                        'berat' => null,
+                        'lebar' => null,
+                        'approved' => null,
+                        'qty_sum_terima' => array_fill_keys($gradeKeys, 0),
+                        'unit' => null,
+                        'items' => collect([]),
+                        'panjang_greige' => 0,
+                        'processes' => [],
+                    ];
+
+                    $moColorsFallback = collect($mo->moColors)->map(function ($mc) use ($emptyKp, $gradeKeys) {
+                        return [
+                            'qty'          => $mc->qty,
+                            'color'        => $mc->color ?: '-',
+                            'kartu_proses' => [clone $emptyKp],
+                            'mklbj'        => [],
+                            'total_grades' => array_fill_keys($gradeKeys, 0),
+                            'gudang_jadi_qty'   => 0,
+                            'gudang_jadi_dates' => [],
+                        ];
+                    })->values();
+
+                    if ($moColorsFallback->isEmpty()) {
+                        $moColorsFallback = collect([[
+                            'qty'          => 0,
+                            'color'        => '-',
+                            'kartu_proses' => [clone $emptyKp],
+                            'mklbj'        => [],
+                            'total_grades' => array_fill_keys($gradeKeys, 0),
+                            'gudang_jadi_qty'   => 0,
+                            'gudang_jadi_dates' => [],
+                        ]]);
+                    }
+
+                    $woList = [[
+                        'wo_no'     => '-',
+                        'wo_date'   => null,
+                        'wo_greige' => optional(optional($mo->scGreige)->greigeGroup)->nama_kain ?? '-',
+                        'wo_colors' => $moColorsFallback,
+                    ]];
+                }
+
                 return [
                     'mo_id'             => $mo->id,
-                    'mo_no'             => $mo->no,
+                    'mo_no'             => $mo->no ?: '-',
                     'mo_date'           => $mo->date,
                     'mo_po'             => $mo->no_po,
                     'target_qty_mo'     => round($targetQtyMo, 2),
@@ -577,9 +631,9 @@ class MarketingController extends Controller
                 return $data;
             });
 
-        $moStatuses = $isSisaan ? [3] : [3, 5];
+        $moStatuses = $isSisaan ? [2, 3] : [2, 3, 5];
         if (!empty($noWo) || !empty($poNo)) {
-            $moStatuses = [3, 5];
+            $moStatuses = [2, 3, 5];
         }
 
         // Ambil data SC dengan relasi MO (process 2), WO, proses
@@ -616,7 +670,7 @@ class MarketingController extends Controller
                         })
                         ->with([
                             'scGreige.greigeGroup',
-                            'moColors:id,mo_id,qty',
+                            'moColors:id,mo_id,color,qty',
                             'wo' => function ($woQuery) use ($noWo, $woGreige) {
                                 $woQuery->when($noWo, function ($wq) use ($noWo) {
                                         $wq->whereNotNull('no')
@@ -649,6 +703,8 @@ class MarketingController extends Controller
             ->get();
 
         $moIds = $scs->pluck('mo')->flatten()->pluck('id')->filter()->unique()->values()->all();
+        $woIds = $scs->pluck('mo')->flatten()->pluck('wo')->flatten()->pluck('id')->filter()->unique()->values()->all();
+        $gudangJadiByWoColor = $this->getGudangJadiByWoColor($woIds);
 
         // Ambil data pengiriman buyer per MO
         $kirimByMo = empty($moIds) ? collect([]) : \DB::table('trn_kirim_buyer as k')
@@ -707,8 +763,8 @@ class MarketingController extends Controller
                     return null;
                 }
 
-                $woList = collect($mo->wo)->map(function ($wo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys) {
-                    $woColors = collect($wo->woColor)->map(function ($woColor) use ($qtySumByKartu, $qtyMklbj, $gradeKeys) {
+                $woList = collect($mo->wo)->map(function ($wo) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $gudangJadiByWoColor) {
+                    $woColors = collect($wo->woColor)->map(function ($woColor) use ($qtySumByKartu, $qtyMklbj, $gradeKeys, $wo, $gudangJadiByWoColor) {
                         // MKLBJ grades for this wo_color
                         $mklbjGrades = $qtyMklbj->get($woColor->id)['grades'] ?? [];
 
@@ -845,12 +901,17 @@ class MarketingController extends Controller
                             ] ]);
                         }
 
+                        $colorName = optional($woColor->moColor)->color;
+                        $gjInfo = $this->formatGudangJadiInfo($gudangJadiByWoColor, $wo->id, $colorName);
+
                         return [
                             'qty'   => $woColor->qty,
-                            'color' => optional($woColor->moColor)->color,
+                            'color' => $colorName,
                             'kartu_proses' => $kartuProsesArr->values(),
                             'mklbj'        => $mklbjGrades,
                             'total_grades' => $combinedNormalized,
+                            'gudang_jadi_qty'   => $gjInfo['qty'],
+                            'gudang_jadi_dates' => $gjInfo['dates'],
                         ];
                     })->values();
 
@@ -869,9 +930,56 @@ class MarketingController extends Controller
                     return null;
                 }
 
+                // Jika MO belum punya WO (dan tidak sedang filter WO/Greige), tampilkan baris placeholder dari moColors
+                if (count($woList) === 0 && empty($noWo) && empty($woGreige)) {
+                    $emptyKp = (object)[
+                        'no' => null,
+                        'date' => null,
+                        'berat' => null,
+                        'lebar' => null,
+                        'approved' => null,
+                        'qty_sum_terima' => array_fill_keys($gradeKeys, 0),
+                        'unit' => null,
+                        'items' => collect([]),
+                        'panjang_greige' => 0,
+                        'processes' => [],
+                    ];
+
+                    $moColorsFallback = collect($mo->moColors)->map(function ($mc) use ($emptyKp, $gradeKeys) {
+                        return [
+                            'qty'          => $mc->qty,
+                            'color'        => $mc->color ?: '-',
+                            'kartu_proses' => [clone $emptyKp],
+                            'mklbj'        => [],
+                            'total_grades' => array_fill_keys($gradeKeys, 0),
+                            'gudang_jadi_qty'   => 0,
+                            'gudang_jadi_dates' => [],
+                        ];
+                    })->values();
+
+                    if ($moColorsFallback->isEmpty()) {
+                        $moColorsFallback = collect([[
+                            'qty'          => 0,
+                            'color'        => '-',
+                            'kartu_proses' => [clone $emptyKp],
+                            'mklbj'        => [],
+                            'total_grades' => array_fill_keys($gradeKeys, 0),
+                            'gudang_jadi_qty'   => 0,
+                            'gudang_jadi_dates' => [],
+                        ]]);
+                    }
+
+                    $woList = [[
+                        'wo_no'     => '-',
+                        'wo_date'   => null,
+                        'wo_greige' => optional(optional($mo->scGreige)->greigeGroup)->nama_kain ?? '-',
+                        'wo_colors' => $moColorsFallback,
+                    ]];
+                }
+
                 return [
                     'mo_id'             => $mo->id,
-                    'mo_no'             => $mo->no,
+                    'mo_no'             => $mo->no ?: '-',
                     'mo_date'           => $mo->date,
                     'mo_po'             => $mo->no_po,
                     'target_qty_mo'     => round($targetQtyMo, 2),
@@ -2030,5 +2138,47 @@ class MarketingController extends Controller
                 ],
             ],
         ]);
+    }
+
+    private function getGudangJadiByWoColor(array $woIds)
+    {
+        if (empty($woIds)) {
+            return collect([]);
+        }
+
+        return \DB::table('trn_gudang_jadi')
+            ->whereIn('wo_id', $woIds)
+            ->where('source', '!=', 4) // exclude retur buyer
+            ->where('hasil_pemotongan', false)
+            ->groupBy('wo_id', \DB::raw('TRIM(UPPER(color))'), 'date')
+            ->select(
+                'wo_id',
+                \DB::raw('TRIM(UPPER(color)) as color_key'),
+                'date',
+                \DB::raw('SUM(qty) as total_qty')
+            )
+            ->orderBy('date', 'asc')
+            ->get()
+            ->groupBy(function ($r) {
+                return $r->wo_id . '|' . $r->color_key;
+            });
+    }
+
+    private function formatGudangJadiInfo($gudangJadiByWoColor, $woId, $colorName)
+    {
+        $colorKey = strtoupper(trim((string) $colorName));
+        $gjRows = $gudangJadiByWoColor->get($woId . '|' . $colorKey, collect([]));
+        $gjTotalQty = round((float) $gjRows->sum('total_qty'), 2);
+        $gjDates = $gjRows->map(function ($r) {
+            return [
+                'tgl' => $r->date,
+                'qty' => round((float) $r->total_qty, 2),
+            ];
+        })->values();
+
+        return [
+            'qty'   => $gjTotalQty,
+            'dates' => $gjDates,
+        ];
     }
 }
