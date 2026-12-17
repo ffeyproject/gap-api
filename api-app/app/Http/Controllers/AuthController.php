@@ -6,14 +6,107 @@ use App\User;
 use App\UserModel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use \Carbon\Carbon;
 
 
 class AuthController extends Controller
 {
+    public function mathChallenge()
+    {
+        $operators = ['+', '-'];
+        $op = $operators[array_rand($operators)];
+        if ($op === '+') {
+            $a = random_int(1, 20);
+            $b = random_int(1, 20);
+            $answer = $a + $b;
+        } else {
+            $a = random_int(10, 30);
+            $b = random_int(1, $a);
+            $answer = $a - $b;
+        }
+
+        $nonce = Str::random(24);
+        $exp = time() + 600; // berlaku 10 menit
+        $secret = config('app.key') ?: env('JWT_SECRET', 'gap-math-secret');
+        $payload = base64_encode(json_encode([
+            'nonce' => $nonce,
+            'ans'   => hash_hmac('sha256', $nonce . '|' . $answer, $secret),
+            'exp'   => $exp,
+        ]));
+        $sig = hash_hmac('sha256', $payload, $secret);
+        $challengeToken = $payload . '.' . $sig;
+
+        Cache::put('login_math_used_' . $nonce, false, now()->addMinutes(10));
+
+        return response()->json([
+            'success'         => true,
+            'question'        => "{$a} {$op} {$b} = ?",
+            'challenge_token' => $challengeToken,
+        ]);
+    }
+
+    private function verifyMathChallenge($challengeToken, $mathAnswer)
+    {
+        if (empty($challengeToken) || $mathAnswer === null || trim((string) $mathAnswer) === '' || !is_numeric($mathAnswer)) {
+            return false;
+        }
+
+        $parts = explode('.', (string) $challengeToken, 2);
+        if (count($parts) !== 2) {
+            return false;
+        }
+
+        list($payload, $sig) = $parts;
+        $secret = config('app.key') ?: env('JWT_SECRET', 'gap-math-secret');
+        $expectedSig = hash_hmac('sha256', $payload, $secret);
+        if (!hash_equals($expectedSig, $sig)) {
+            return false;
+        }
+
+        $data = json_decode(base64_decode($payload), true);
+        if (!is_array($data) || empty($data['nonce']) || empty($data['ans']) || empty($data['exp'])) {
+            return false;
+        }
+
+        if ((int) $data['exp'] < time()) {
+            return false;
+        }
+
+        $cacheKey = 'login_math_used_' . $data['nonce'];
+        if (Cache::get($cacheKey) === true) {
+            return false;
+        }
+
+        $expectedAnsHash = hash_hmac('sha256', $data['nonce'] . '|' . (int) $mathAnswer, $secret);
+        if (!hash_equals($data['ans'], $expectedAnsHash)) {
+            return false;
+        }
+
+        Cache::put($cacheKey, true, now()->addMinutes(10));
+        return true;
+    }
+
+    public function marketingLogin(Request $request)
+    {
+        $challengeToken = $request->json('challenge_token') ?? $request->input('challenge_token');
+        $mathAnswer     = $request->json('math_answer') ?? $request->input('math_answer');
+
+        if (!$this->verifyMathChallenge($challengeToken, $mathAnswer)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Jawaban perhitungan keamanan salah atau sudah kadaluarsa!',
+                'data' => [],
+            ], 200);
+        }
+
+        return $this->login($request);
+    }
+
     //
         public function login(Request $request)
     {

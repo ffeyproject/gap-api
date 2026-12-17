@@ -1184,12 +1184,13 @@ class MarketingController extends Controller
             return $tot;
         });
 
-        // === 5️⃣ Kirim Buyer Summary ===
+        // === 5️⃣ Kirim Buyer Summary (hanya pengiriman yang sudah Posted: status = 2) ===
         $kirimRaw = \DB::table('trn_kirim_buyer_item as i')
             ->join('trn_gudang_jadi as g', 'i.stock_id', '=', 'g.id')
             ->join('trn_kirim_buyer as k', 'i.kirim_buyer_id', '=', 'k.id')
             ->join('trn_kirim_buyer_header as h', 'k.header_id', '=', 'h.id')
             ->selectRaw('g.wo_id, TRIM(UPPER(g.color)) as color, g.unit, h.date as tgl_kirim, SUM(i.qty) as qty_kirim')
+            ->where('h.status', 2)
             ->whereNotNull('g.color')
             ->groupBy('g.wo_id', 'g.color', 'g.unit', 'h.date')
             ->get();

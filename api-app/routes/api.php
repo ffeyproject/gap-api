@@ -22,6 +22,8 @@ use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
     Route::prefix('auth')->group(function () {
+        Route::get('math-challenge', 'AuthController@mathChallenge');
+        Route::post('marketing-login', 'AuthController@marketingLogin');
         Route::post('login', 'AuthController@login');
         Route::post('update-fcm-token', 'AuthController@UpdateFCMToken');
         Route::post('logout', ['middleware' => 'api', 'uses' => 'AuthController@logout']);
