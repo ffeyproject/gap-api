@@ -141,6 +141,7 @@ Route::prefix('v1')->group(function () {
         Route::get('kirim-buyer', 'MarketingController@kirimBuyer');
         Route::get('sales-contract', 'MarketingController@salesContract');
         Route::get('marketing-order', 'MarketingController@marketingOrder');
+        Route::get('marketing-baru/statistik', 'MarketingController@marketingBaruStatistik');
         Route::post('close-mo', 'MarketingController@closeMo');
         Route::post('reopen-mo', 'MarketingController@reopenMo');
     });

@@ -2182,4 +2182,245 @@ class MarketingController extends Controller
             'dates' => $gjDates,
         ];
     }
+
+    /**
+     * Statistik Marketing Baru (dibaca dari MO, kecuali status Draft=1 & Batal/Cancel=6)
+     * 1. Top 10 Item Greige terbesar
+     * 2. Top 10 Buyer terbesar
+     * 3. Statistik per Nama Marketing
+     */
+    public function marketingBaruStatistik(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'start_date'   => 'nullable|date',
+            'end_date'     => 'nullable|date',
+            'process'      => 'nullable|numeric|in:1,2',
+            'tipe_kontrak' => 'nullable|numeric|in:1,2',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => 'error',
+                'message' => 'Validasi gagal',
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $startDate   = $request->input('start_date');
+        $endDate     = $request->input('end_date');
+        $process     = $request->input('process');
+        $tipeKontrak = $request->input('tipe_kontrak');
+
+        $rows = \DB::table('trn_mo as mo')
+            ->leftJoin('trn_sc as sc', 'sc.id', '=', 'mo.sc_id')
+            ->leftJoin('mst_customer as cust', 'cust.id', '=', 'sc.cust_id')
+            ->leftJoin('user as mkt', 'mkt.id', '=', 'sc.marketing_id')
+            ->leftJoin('trn_sc_greige as sg', 'sg.id', '=', 'mo.sc_greige_id')
+            ->leftJoin('mst_greige_group as gg', 'gg.id', '=', 'sg.greige_group_id')
+            ->leftJoin(\DB::raw('(SELECT mo_id, SUM(qty) AS batch_qty FROM trn_mo_color GROUP BY mo_id) as mcb'), 'mcb.mo_id', '=', 'mo.id')
+            ->leftJoin(\DB::raw('(SELECT w.mo_id, SUM(wc.qty) AS batch_qty FROM trn_wo w INNER JOIN trn_wo_color wc ON wc.wo_id = w.id GROUP BY w.mo_id) as wcb'), 'wcb.mo_id', '=', 'mo.id')
+            ->whereNotIn('mo.status', [1, 6]) // Kecuali Draft (1) dan Batal/Cancel (6)
+            ->when($process, function ($q) use ($process) {
+                $q->where('mo.process', (int) $process);
+            })
+            ->when($tipeKontrak, function ($q) use ($tipeKontrak) {
+                $q->where('sc.tipe_kontrak', (int) $tipeKontrak);
+            })
+            ->when($startDate && $endDate, function ($q) use ($startDate, $endDate) {
+                $q->whereBetween('mo.date', [$startDate, $endDate]);
+            })
+            ->when($startDate && !$endDate, function ($q) use ($startDate) {
+                $q->where('mo.date', '>=', $startDate);
+            })
+            ->when(!$startDate && $endDate, function ($q) use ($endDate) {
+                $q->where('mo.date', '<=', $endDate);
+            })
+            ->select(
+                'mo.id as mo_id',
+                'mo.status as mo_status',
+                'mo.process as mo_process',
+                'sc.cust_id',
+                'cust.cust_no',
+                'cust.name as buyer_name',
+                'sc.marketing_id',
+                'mkt.full_name as marketing_full_name',
+                'mkt.username as marketing_username',
+                'mkt.status as marketing_status',
+                'gg.id as greige_id',
+                'gg.nama_kain as greige_name',
+                \DB::raw('COALESCE(NULLIF(mcb.batch_qty, 0), wcb.batch_qty, 0) as total_batch'),
+                \DB::raw('COALESCE(gg.qty_per_batch, 1) as per_batch'),
+                \DB::raw('COALESCE(gg.nilai_penyusutan, 0) as susut'),
+                'sg.price_param',
+                'gg.unit as greige_unit'
+            )
+            ->get();
+
+        $greigeMap = [];
+        $buyerMap = [];
+        $marketingMap = [];
+
+        $summary = [
+            'total_mo'           => 0,
+            'total_batch'        => 0.0,
+            'total_meter'        => 0.0,
+            'total_yard'         => 0.0,
+            'dyeing_mo'          => 0,
+            'printing_mo'        => 0,
+            'diposting_mo'       => 0,
+            'disetujui_mo'       => 0,
+            'ditolak_mo'         => 0,
+            'closed_mo'          => 0,
+            'total_greige_items' => 0,
+            'total_buyers'       => 0,
+            'total_marketings'   => 0,
+        ];
+
+        foreach ($rows as $row) {
+            $totalBatch = (float) $row->total_batch;
+            $perBatch   = (float) $row->per_batch;
+            $susut      = (float) $row->susut;
+            $priceParam = (int) ($row->price_param ?: ($row->greige_unit ?? 1));
+
+            $qtyFinish = $totalBatch * $perBatch * (1 - ($susut / 100));
+            if ($priceParam === 2) {
+                $targetYard  = $qtyFinish;
+                $targetMeter = $qtyFinish / 1.093613298;
+            } else {
+                $targetMeter = $qtyFinish;
+                $targetYard  = $qtyFinish * 1.093613298;
+            }
+
+            $moProcess = (int) $row->mo_process;
+            $moStatus  = (int) $row->mo_status;
+            $isDyeing  = $moProcess === 1 ? 1 : 0;
+            $isPrinting = $moProcess === 2 ? 1 : 0;
+
+            $summary['total_mo']++;
+            $summary['total_batch'] += $totalBatch;
+            $summary['total_meter'] += $targetMeter;
+            $summary['total_yard']  += $targetYard;
+            $summary['dyeing_mo']   += $isDyeing;
+            $summary['printing_mo'] += $isPrinting;
+            if ($moStatus === 2) $summary['diposting_mo']++;
+            elseif ($moStatus === 3) $summary['disetujui_mo']++;
+            elseif ($moStatus === 4) $summary['ditolak_mo']++;
+            elseif ($moStatus === 5) $summary['closed_mo']++;
+
+            // 1. Aggregate Item Greige
+            $greigeKey = $row->greige_id ? (string) $row->greige_id : 'unknown';
+            if (!isset($greigeMap[$greigeKey])) {
+                $greigeMap[$greigeKey] = [
+                    'greige_id'   => $row->greige_id,
+                    'nama_kain'   => $row->greige_name ?: 'Tanpa Nama Kain',
+                    'total_mo'    => 0,
+                    'total_batch' => 0.0,
+                    'total_meter' => 0.0,
+                    'total_yard'  => 0.0,
+                    'dyeing_mo'   => 0,
+                    'printing_mo' => 0,
+                ];
+            }
+            $greigeMap[$greigeKey]['total_mo']++;
+            $greigeMap[$greigeKey]['total_batch'] += $totalBatch;
+            $greigeMap[$greigeKey]['total_meter'] += $targetMeter;
+            $greigeMap[$greigeKey]['total_yard']  += $targetYard;
+            $greigeMap[$greigeKey]['dyeing_mo']   += $isDyeing;
+            $greigeMap[$greigeKey]['printing_mo'] += $isPrinting;
+
+            // 2. Aggregate Buyer
+            $buyerKey = $row->cust_id ? (string) $row->cust_id : 'unknown';
+            if (!isset($buyerMap[$buyerKey])) {
+                $buyerMap[$buyerKey] = [
+                    'customer_id' => $row->cust_id,
+                    'cust_no'     => $row->cust_no ?: '-',
+                    'buyer_name'  => $row->buyer_name ?: 'Tanpa Nama Buyer',
+                    'total_mo'    => 0,
+                    'total_batch' => 0.0,
+                    'total_meter' => 0.0,
+                    'total_yard'  => 0.0,
+                    'dyeing_mo'   => 0,
+                    'printing_mo' => 0,
+                ];
+            }
+            $buyerMap[$buyerKey]['total_mo']++;
+            $buyerMap[$buyerKey]['total_batch'] += $totalBatch;
+            $buyerMap[$buyerKey]['total_meter'] += $targetMeter;
+            $buyerMap[$buyerKey]['total_yard']  += $targetYard;
+            $buyerMap[$buyerKey]['dyeing_mo']   += $isDyeing;
+            $buyerMap[$buyerKey]['printing_mo'] += $isPrinting;
+
+            // 3. Aggregate Nama Marketing (hanya marketing yang aktif: user.status = 10)
+            if ((int) $row->marketing_status === 10) {
+                $mktKey = $row->marketing_id ? (string) $row->marketing_id : 'unknown';
+                $mktName = $row->marketing_full_name ?: ($row->marketing_username ?: 'Tanpa Marketing');
+                if (!isset($marketingMap[$mktKey])) {
+                    $marketingMap[$mktKey] = [
+                        'marketing_id'   => $row->marketing_id,
+                        'marketing_name' => $mktName,
+                        'username'       => $row->marketing_username ?: '-',
+                        'total_mo'       => 0,
+                        'total_batch'    => 0.0,
+                        'total_meter'    => 0.0,
+                        'total_yard'     => 0.0,
+                        'dyeing_mo'      => 0,
+                        'printing_mo'    => 0,
+                        'diposting_mo'   => 0,
+                        'disetujui_mo'   => 0,
+                        'closed_mo'      => 0,
+                    ];
+                }
+                $marketingMap[$mktKey]['total_mo']++;
+                $marketingMap[$mktKey]['total_batch'] += $totalBatch;
+                $marketingMap[$mktKey]['total_meter'] += $targetMeter;
+                $marketingMap[$mktKey]['total_yard']  += $targetYard;
+                $marketingMap[$mktKey]['dyeing_mo']   += $isDyeing;
+                $marketingMap[$mktKey]['printing_mo'] += $isPrinting;
+                if ($moStatus === 2) $marketingMap[$mktKey]['diposting_mo']++;
+                elseif ($moStatus === 3) $marketingMap[$mktKey]['disetujui_mo']++;
+                elseif ($moStatus === 5) $marketingMap[$mktKey]['closed_mo']++;
+            }
+        }
+
+        $totalYardAll = $summary['total_yard'];
+        $finalizeList = function (array $map, ?int $limit = null) use ($totalYardAll) {
+            $list = array_values($map);
+            usort($list, function ($a, $b) {
+                if ($b['total_yard'] == $a['total_yard']) {
+                    return $b['total_mo'] <=> $a['total_mo'];
+                }
+                return $b['total_yard'] <=> $a['total_yard'];
+            });
+            if ($limit !== null) {
+                $list = array_slice($list, 0, $limit);
+            }
+            foreach ($list as $idx => &$item) {
+                $item['rank']        = $idx + 1;
+                $item['total_batch'] = round($item['total_batch'], 2);
+                $item['total_meter'] = round($item['total_meter'], 2);
+                $item['total_yard']  = round($item['total_yard'], 2);
+                $item['share_pct']   = $totalYardAll > 0
+                    ? round(($item['total_yard'] / $totalYardAll) * 100, 2)
+                    : 0;
+            }
+            return $list;
+        };
+
+        $summary['total_batch']        = round($summary['total_batch'], 2);
+        $summary['total_meter']        = round($summary['total_meter'], 2);
+        $summary['total_yard']         = round($summary['total_yard'], 2);
+        $summary['total_greige_items'] = count($greigeMap);
+        $summary['total_buyers']       = count($buyerMap);
+        $summary['total_marketings']   = count($marketingMap);
+
+        return response()->json([
+            'status' => 'success',
+            'data'   => [
+                'summary'      => $summary,
+                'top_greige'   => $finalizeList($greigeMap, 10),
+                'top_buyer'    => $finalizeList($buyerMap, 10),
+                'by_marketing' => $finalizeList($marketingMap, null),
+            ],
+        ]);
+    }
 }
